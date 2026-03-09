@@ -34,6 +34,9 @@ mod config;
 use config::Configuration;
 use config::Specification;
 
+mod on_disk_utils;
+use on_disk_utils::get_kill_history;
+
 mod memcg_proc_memory_util;
 use memcg_proc_memory_util::{
     read_cgroup_memory_current_kb, read_cgroup_memory_high_kb, read_cgroup_memory_stat,
@@ -120,15 +123,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         nix::unistd::pause();
     }
 
-    let config = Configuration::load_config();
-    if config.targets.is_empty() {
-        warn!("pmgd found no vendor config in vendor/etc");
+    let mut vendor_config = Configuration::load_config();
+    filter_valid_config_targets(&mut vendor_config);
+    if vendor_config.targets.is_empty() {
+        warn!("The list of config targets is empty");
         nix::unistd::pause();
     }
 
     // Actually monitor the system.
     #[cfg(unix)]
-    if let Err(e) = monitor_processes(&config) {
+    if let Err(e) = monitor_processes(&vendor_config) {
         error!("{}", e)
     }
 
@@ -354,12 +358,13 @@ fn handle_memory_high_event(monitored_process: &mut MonitoredProcess) -> HighMem
     atrace::trace_method!(AtraceTag::ActivityManager);
     monitored_process.handled = true;
 
-    if let (Some(process), Some(uid)) = (&monitored_process.process, monitored_process.spec.uid) {
+    if let Some(process) = &monitored_process.process {
+        let uid = process.uid;
         let target_pid = process.pid;
         let mem_stats = read_cgroup_memory_stat(uid, target_pid);
         let swap_kb = read_cgroup_memory_swap_kb(uid, target_pid);
-
-        log_threshold_exceeded(uid as i32, &monitored_process.spec.target_cmd, &mem_stats, swap_kb);
+        let target_cmd = &monitored_process.spec.target_cmd;
+        log_threshold_exceeded(uid as i32, target_cmd, &mem_stats, swap_kb);
 
         let _ = create_perfetto_trace();
 
@@ -368,22 +373,46 @@ fn handle_memory_high_event(monitored_process: &mut MonitoredProcess) -> HighMem
             // LINT.ThenChange(HighMemoryEventResult)
             return HighMemoryEventResult::NoOpDueToDisabledKill;
         }
-        if let Some(anon_limit_in_mb) = monitored_process.spec.anon_limit_in_mb {
-            let anon_memory_in_mb = mem_stats.anon_kilobytes / 1024;
-            warn!("pid_{} anon_memory {}/{}mb ", target_pid, anon_memory_in_mb, anon_limit_in_mb);
+        let Some(anon_limit_in_mb) = monitored_process.spec.profile_info.get_anon_limit_mb() else {
+            return HighMemoryEventResult::NoOpDueToInvalidConfigParsing;
+        };
 
-            if anon_memory_in_mb > anon_limit_in_mb {
-                warn!(
-                    "killing pid_{} anon_memory {}mb > limit {}mb",
-                    target_pid, anon_memory_in_mb, anon_limit_in_mb
-                );
-                log_anon_memory_breach(
-                    uid as i32,
-                    &monitored_process.spec.target_cmd,
-                    &mem_stats,
-                    swap_kb,
-                );
+        let anon_memory_in_mb = mem_stats.anon_kilobytes / 1024;
+        warn!("pid_{} anon_memory {}/{}mb ", target_pid, anon_memory_in_mb, anon_limit_in_mb);
+        if anon_memory_in_mb > anon_limit_in_mb {
+            warn!(
+                "killing pid_{} anon_memory {}mb > limit {}mb",
+                target_pid, anon_memory_in_mb, anon_limit_in_mb
+            );
+            log_anon_memory_breach(uid as i32, target_cmd, &mem_stats, swap_kb);
+            process.kill();
+            record_kill_event(target_cmd);
+            return HighMemoryEventResult::KilledDueToHighAnonMemory;
+        } else {
+            info!(
+                "Waiting for memory reclaim for {} seconds",
+                monitored_process.spec.reclaim_wait_time_secs
+            );
+            thread::sleep(Duration::from_secs(
+                monitored_process.spec.reclaim_wait_time_secs.into(),
+            ));
+
+            let mem_high_opt = read_cgroup_memory_high_kb(uid, target_pid);
+            let mem_curr_opt = read_cgroup_memory_current_kb(uid, target_pid);
+
+            if mem_high_opt.is_none() || mem_curr_opt.is_none() {
+                error!("Failed to read cgroup memory values for pid_{}", target_pid);
+                return HighMemoryEventResult::NoOpDueToFailedCgroupRead;
+            }
+            let mem_high = mem_high_opt.unwrap();
+            let mem_curr = mem_curr_opt.unwrap();
+
+            info!("mem_curr {}mb > mem_high {}mb", mem_curr, mem_high);
+            if mem_curr >= mem_high {
+                warn!("checking if mem_curr {}mb >= mem_high {}mb", mem_curr, mem_high);
+                log_anon_memory_breach(uid as i32, target_cmd, &mem_stats, swap_kb);
                 process.kill();
+                record_kill_event(target_cmd);
                 return HighMemoryEventResult::KilledDueToHighAnonMemory;
             } else {
                 info!(
@@ -404,7 +433,7 @@ fn handle_memory_high_event(monitored_process: &mut MonitoredProcess) -> HighMem
                 let mem_high = mem_high_opt.unwrap();
                 let mem_curr = mem_curr_opt.unwrap();
 
-                info!("mem_curr {}mb > mem_high {}mb", mem_curr, mem_high);
+                info!("checking if mem_curr {}mb > mem_high {}mb", mem_curr, mem_high);
                 if mem_curr >= mem_high {
                     warn!(
                         "killing pid_{} mem_curr {}mb >= mem_high {}mb",
@@ -412,18 +441,12 @@ fn handle_memory_high_event(monitored_process: &mut MonitoredProcess) -> HighMem
                     );
                     let mem_stats = read_cgroup_memory_stat(uid, target_pid);
                     let swap_kb = read_cgroup_memory_swap_kb(uid, target_pid);
-                    log_total_memory_breach(
-                        uid as i32,
-                        &monitored_process.spec.target_cmd,
-                        &mem_stats,
-                        swap_kb,
-                    );
+                    log_total_memory_breach(uid as i32, target_cmd, &mem_stats, swap_kb);
                     process.kill();
+                    record_kill_event(target_cmd);
                     return HighMemoryEventResult::KilledDueToInsufficientReclaim;
                 }
             }
-        } else {
-            return HighMemoryEventResult::NoOpDueToInvalidConfigParsing;
         }
     } else {
         return HighMemoryEventResult::NoOpDueToInvalidConfigParsing;
@@ -475,5 +498,27 @@ impl fmt::Display for MonitoredProcess {
         } else {
             self.spec.fmt(f)
         }
+    }
+}
+
+// remove any targets that have been killed since a device reboot
+fn filter_valid_config_targets(config: &mut Configuration) {
+    let mut history = get_kill_history().lock().unwrap();
+
+    config.targets.retain(|target_process| {
+        let was_killed_since_reboot = history.was_killed_since_reboot(&target_process.target_cmd);
+
+        if was_killed_since_reboot {
+            info!("Target {} was killed since reboot, filtering out.", target_process.target_cmd);
+        }
+        !was_killed_since_reboot
+    });
+}
+
+fn record_kill_event(process_name: &str) {
+    let mut history = get_kill_history().lock().unwrap();
+    history.record_kill_event(process_name);
+    if let Err(e) = history.save() {
+        error!("Failed to persist kill history: {}", e);
     }
 }
