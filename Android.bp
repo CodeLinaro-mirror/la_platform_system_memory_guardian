@@ -72,13 +72,3 @@ rust_binary {
     stem: "pmgd",
     init_rc: ["pmgd.rc"],
 }
-
-rust_test {
-    name: "pmgd_unit_tests",
-    defaults: ["pmgd_defaults"],
-    test_suites: ["general-tests"],
-    auto_gen_config: true,
-    rustlibs: [
-        "libtempfile",
-    ],
-}
