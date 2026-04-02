@@ -15,7 +15,7 @@
 //! pmgd (process memory guardian) is a native daemon monitoring memcg memory for a process.
 //! This module contains system-specific utilities.
 
-use log::error;
+use log::{error, warn};
 use nix::libc::c_int;
 use std::fmt;
 use std::fs;
@@ -85,21 +85,34 @@ impl Process {
         }
     }
 
-    // Assign the target spec's mem limit profile.  Return true for success.
+    // Assign the target spec's mem limit profile and any additional task profiles. Return true for success.
     pub fn assign_profile<P: ProcessGroupApi>(&self, spec: &Specification) -> bool {
-        let Some(profile_str) = spec.profile_info.get_mem_limit_profile() else {
+        let mem_profile = spec.profile_info.get_mem_limit_profile();
+        let additional_profiles = spec.profile_info.get_additional_task_profiles();
+
+        if mem_profile.is_none() && additional_profiles.is_empty() {
             return false;
-        };
+        }
 
         let pid: i32 = self.pid.try_into().unwrap();
-        let plist = vec![profile_str.to_string()];
-        match P::set_process_profiles(self.uid, pid, plist) {
-            Ok(_) => true,
-            Err(e) => {
-                error!("failed to set profiles on {} {}: {}", spec.target_cmd, pid, e);
-                false
+
+        if let Some(profile_str) = mem_profile {
+            if let Err(e) = P::set_process_profiles(self.uid, pid, vec![profile_str.clone()]) {
+                error!("failed to set memory limit profile on {} {}: {}", spec.target_cmd, pid, e);
+                return false;
             }
         }
+
+        for profile_str in additional_profiles {
+            if let Err(e) = P::set_process_profiles(self.uid, pid, vec![profile_str.clone()]) {
+                warn!(
+                    "failed to set additional task profile {} on {} {}: {}",
+                    profile_str, spec.target_cmd, pid, e
+                );
+            }
+        }
+
+        true
     }
 
     // Return the uid and pid of a process. This method walks /proc looking for the process with
