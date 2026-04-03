@@ -34,8 +34,14 @@ mod config;
 use config::Configuration;
 use config::Specification;
 
+mod os_api;
+use os_api::ProcessGroupApi;
+use os_api::ProcessGroupApiImpl;
 mod on_disk_utils;
-use on_disk_utils::get_kill_history;
+use crate::on_disk_utils::get_kill_history;
+
+#[cfg(test)]
+mod integration_tests;
 
 mod monitored_processes;
 use monitored_processes::MonitoredProcess;
@@ -44,11 +50,13 @@ use monitored_processes::MonitoredProcesses;
 mod memcg_proc_memory_util;
 use memcg_proc_memory_util::{
     read_cgroup_memory_current_kb, read_cgroup_memory_high_kb, read_cgroup_memory_stat,
-    read_cgroup_memory_swap_kb, read_memory_high,
+    read_cgroup_memory_swap_kb, read_memory_high, CgroupMemStat,
 };
 
 mod logging;
 use logging::{log_anon_memory_breach, log_threshold_exceeded, log_total_memory_breach};
+
+use statslog_rust::memcg_memory_process_kill_event::KillReason;
 
 mod utils;
 use utils::Process;
@@ -57,6 +65,8 @@ mod watcher;
 use watcher::Watcher;
 
 const HOLD_BACK_AFTER_SUCCESSFUL_RECLAIM_IN_SECONDS: u32 = 300;
+
+const WAIT_FOR_PERFETTO_INVOCATION_IN_SECONDS: u32 = 10;
 
 // Local error class that collects the different kinds of errors that might be reported.
 #[derive(Error, Debug)]
@@ -197,7 +207,7 @@ fn memory_event(
                     if new_high > proc.high_events {
                         // Ensure high events are updated
                         proc.high_events = new_high;
-                        match handle_memory_high_event(t) {
+                        match handle_memory_high_event::<ProcessGroupApiImpl>(t) {
                             res if res != HighMemoryEventResult::ReclaimSuccessful => {
                                 t.detach_process(watcher);
                             }
@@ -222,7 +232,9 @@ fn memory_event(
 
 // Handle a high-memory event.  A heap dump is triggered and the process is killed.  This method
 // does nothing if the process has been handled once already.
-fn handle_memory_high_event(monitored_process: &mut MonitoredProcess) -> HighMemoryEventResult {
+fn handle_memory_high_event<P: ProcessGroupApi>(
+    monitored_process: &mut MonitoredProcess,
+) -> HighMemoryEventResult {
     atrace::trace_method!(AtraceTag::ActivityManager);
     monitored_process.mark_as_handled();
 
@@ -234,8 +246,6 @@ fn handle_memory_high_event(monitored_process: &mut MonitoredProcess) -> HighMem
         let target_cmd = monitored_process.get_target_cmd();
 
         log_threshold_exceeded(uid as i32, target_cmd, &mem_stats, swap_kb);
-
-        let _ = create_perfetto_trace(target_cmd);
 
         // LINT.IfChange
         if !pmgd_flags::process_kill_enabled() {
@@ -254,9 +264,16 @@ fn handle_memory_high_event(monitored_process: &mut MonitoredProcess) -> HighMem
                 "killing pid_{} anon_memory {}mb > limit {}mb",
                 target_pid, anon_memory_in_mb, anon_limit_in_mb
             );
-            log_anon_memory_breach(uid as i32, target_cmd, &mem_stats, swap_kb);
-            process.kill();
-            record_kill_event(target_cmd);
+
+            let _ = create_perfetto_trace(target_cmd);
+            log_and_kill_process::<P>(
+                process,
+                target_cmd,
+                KillReason::AnonMemoryBreach,
+                uid,
+                &mem_stats,
+                swap_kb,
+            );
             return HighMemoryEventResult::KilledDueToHighAnonMemory;
         } else {
             let reclaim_time_secs = monitored_process.get_spec_reclaim_wait_time_secs();
@@ -275,9 +292,16 @@ fn handle_memory_high_event(monitored_process: &mut MonitoredProcess) -> HighMem
 
             if mem_curr >= mem_high {
                 warn!("checking if mem_curr {}mb >= mem_high {}mb", mem_curr, mem_high);
-                log_anon_memory_breach(uid as i32, target_cmd, &mem_stats, swap_kb);
-                process.kill();
-                record_kill_event(target_cmd);
+
+                let _ = create_perfetto_trace(target_cmd);
+                log_and_kill_process::<P>(
+                    process,
+                    target_cmd,
+                    KillReason::AnonMemoryBreach,
+                    uid,
+                    &mem_stats,
+                    swap_kb,
+                );
                 return HighMemoryEventResult::KilledDueToHighAnonMemory;
             } else {
                 info!("Waiting for memory reclaim for {} seconds", reclaim_time_secs);
@@ -301,9 +325,16 @@ fn handle_memory_high_event(monitored_process: &mut MonitoredProcess) -> HighMem
                     );
                     let mem_stats = read_cgroup_memory_stat(uid, target_pid);
                     let swap_kb = read_cgroup_memory_swap_kb(uid, target_pid);
-                    log_total_memory_breach(uid as i32, target_cmd, &mem_stats, swap_kb);
-                    process.kill();
-                    record_kill_event(target_cmd);
+
+                    let _ = create_perfetto_trace(target_cmd);
+                    log_and_kill_process::<P>(
+                        process,
+                        target_cmd,
+                        KillReason::TotalMemcgMemoryBreach,
+                        uid,
+                        &mem_stats,
+                        swap_kb,
+                    );
                     return HighMemoryEventResult::KilledDueToInsufficientReclaim;
                 }
             }
@@ -315,6 +346,10 @@ fn handle_memory_high_event(monitored_process: &mut MonitoredProcess) -> HighMem
 }
 
 fn create_perfetto_trace(target_cmd: &str) -> io::Result<()> {
+    if !pmgd_flags::heap_dump_enabled() {
+        return Ok(());
+    }
+
     let trace_template = include_str!("../heap_dump.cfg");
 
     let random_msb: u32 = rand::thread_rng().gen();
@@ -375,6 +410,32 @@ fn filter_valid_config_targets(config: &mut Configuration) {
         }
         !was_killed_since_reboot
     });
+}
+
+// Log memory breach and kill the process
+fn log_and_kill_process<P: ProcessGroupApi>(
+    process: &Process,
+    target_cmd: &str,
+    kill_reason: KillReason,
+    uid: u32,
+    mem_stats: &CgroupMemStat,
+    swap_kb: u32,
+) {
+    match kill_reason {
+        KillReason::AnonMemoryBreach => {
+            log_anon_memory_breach(uid as i32, target_cmd, mem_stats, swap_kb)
+        }
+        KillReason::TotalMemcgMemoryBreach => {
+            log_total_memory_breach(uid as i32, target_cmd, mem_stats, swap_kb)
+        }
+        unknown_reason => {
+            warn!("unsupported kill reason provided: {}", unknown_reason as i32);
+        }
+    }
+    // https://b.corp.google.com/issues/496121052#comment5
+    thread::sleep(Duration::from_secs(WAIT_FOR_PERFETTO_INVOCATION_IN_SECONDS.into()));
+    process.kill::<P>();
+    record_kill_event(target_cmd);
 }
 
 fn record_kill_event(process_name: &str) {
