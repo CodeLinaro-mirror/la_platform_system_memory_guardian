@@ -119,9 +119,15 @@ impl Process {
     // the matching cmdline.  If the uid is known, it may be specified, which tightens up the
     // security of the search.  Command line matching ignores trailing white space.
     pub fn from(spec: &Specification) -> MyResult<Self> {
-        let names = FsApi::list_dir("/proc")?;
-        for name in names {
-            if let Ok(pid) = Self::is_process(&name, spec) {
+        let entries = FsApi::read_dir("/proc")?;
+        let mut cmdline_buf = String::with_capacity(1024);
+        for entry in entries {
+            let name = entry.map_err(|e| MyError::Application { msg: e.to_string() })?;
+            let name_str = match name.to_str() {
+                Some(s) => s,
+                None => continue,
+            };
+            if let Ok(pid) = Self::is_process(name_str, spec, &mut cmdline_buf) {
                 return Ok(pid);
             }
         }
@@ -132,7 +138,11 @@ impl Process {
     }
 
     // If the /proc directory entry matches the uid, and command line, return the pid and uid.
-    fn is_process(name: &str, target_spec: &Specification) -> MyResult<Self> {
+    fn is_process(
+        name: &str,
+        target_spec: &Specification,
+        cmdline_buf: &mut String,
+    ) -> MyResult<Self> {
         let process_pid: u32 = name.parse().map_err(|_| MyError::NotFound)?;
 
         // Capture the uid.
@@ -148,8 +158,8 @@ impl Process {
 
         // Compare the command line.
         let cpath = format!("/proc/{}/cmdline", process_pid);
-        let cmdline = FsApi::read_to_string(&cpath)?;
-        if Self::trim_nulls(&cmdline) == target_spec.target_cmd {
+        FsApi::read_into_string(&cpath, cmdline_buf)?;
+        if Self::trim_nulls(cmdline_buf) == target_spec.target_cmd {
             let pfd = Self::pid_fd(process_pid).ok();
             Ok(Process { pid: process_pid, uid: process_uid, cmd_path: cpath, pfd })
         } else {

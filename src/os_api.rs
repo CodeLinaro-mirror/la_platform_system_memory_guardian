@@ -14,6 +14,7 @@
 
 //! This module provides a mockable interface for OS/filesystem operations.
 
+use std::ffi::OsString;
 use std::io;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
@@ -22,7 +23,9 @@ use std::os::unix::fs::MetadataExt;
 pub trait FsApi {
     fn read_to_string(path: &str) -> io::Result<String>;
 
-    fn list_dir(path: &str) -> io::Result<Vec<String>>;
+    fn read_into_string(path: &str, buf: &mut String) -> io::Result<()>;
+
+    fn read_dir(path: &str) -> io::Result<Box<dyn Iterator<Item = io::Result<OsString>>>>;
 
     fn get_uid(path: &str) -> io::Result<u32>;
 }
@@ -35,15 +38,18 @@ impl FsApi for FsApiImpl {
         std::fs::read_to_string(path)
     }
 
-    fn list_dir(path: &str) -> io::Result<Vec<String>> {
-        let mut names = Vec::new();
-        for entry in std::fs::read_dir(path)? {
-            let entry = entry?;
-            if let Some(name) = entry.file_name().to_str() {
-                names.push(name.to_string());
-            }
-        }
-        Ok(names)
+    fn read_into_string(path: &str, buf: &mut String) -> io::Result<()> {
+        buf.clear();
+        let mut file = std::fs::File::open(path)?;
+        use std::io::Read;
+        file.read_to_string(buf)?;
+        Ok(())
+    }
+
+    fn read_dir(path: &str) -> io::Result<Box<dyn Iterator<Item = io::Result<OsString>>>> {
+        let read_dir = std::fs::read_dir(path)?;
+        let iter = read_dir.map(|entry| entry.map(|e| e.file_name()));
+        Ok(Box::new(iter))
     }
 
     fn get_uid(path: &str) -> io::Result<u32> {

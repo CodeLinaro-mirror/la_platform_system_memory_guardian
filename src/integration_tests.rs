@@ -18,15 +18,21 @@ mod tests {
     use crate::os_api::MockFsApi;
     use crate::os_api::MockProcessGroupApi;
     use crate::utils::Process;
+    use std::ffi::OsString;
+    use std::io;
 
     #[test]
     fn test_process_discovery_mocked() {
-        let list_dir_ctx = MockFsApi::list_dir_context();
-        list_dir_ctx.expect().returning(|path| {
+        let read_dir_ctx = MockFsApi::read_dir_context();
+        read_dir_ctx.expect().returning(|path| {
             if path == "/proc" {
-                Ok(vec!["1234".to_string(), "5678".to_string()])
+                let vec = vec![OsString::from("1234"), OsString::from("5678")];
+                Ok(Box::new(vec.into_iter().map(Ok))
+                    as Box<dyn Iterator<Item = io::Result<OsString>>>)
             } else {
-                Ok(vec![])
+                let vec: Vec<OsString> = vec![];
+                Ok(Box::new(vec.into_iter().map(Ok))
+                    as Box<dyn Iterator<Item = io::Result<OsString>>>)
             }
         });
 
@@ -41,12 +47,16 @@ mod tests {
             }
         });
 
-        let read_string_ctx = MockFsApi::read_to_string_context();
-        read_string_ctx.expect().returning(|path| {
+        let read_into_string_ctx = MockFsApi::read_into_string_context();
+        read_into_string_ctx.expect().returning(|path, buf| {
             if path == "/proc/1234/cmdline" {
-                Ok("system_server\0".to_string())
+                buf.clear();
+                buf.push_str("system_server\0");
+                Ok(())
             } else if path == "/proc/5678/cmdline" {
-                Ok("com.android.systemui\0".to_string())
+                buf.clear();
+                buf.push_str("com.android.systemui\0");
+                Ok(())
             } else {
                 Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found"))
             }
@@ -70,6 +80,17 @@ mod tests {
 
     #[test]
     fn test_handle_memory_high_event_kill_success_kill_due_to_high_anon_memory() {
+        let read_into_string_ctx = MockFsApi::read_into_string_context();
+        read_into_string_ctx.expect().returning(|path, buf| {
+            if path.contains("cmdline") {
+                buf.clear();
+                buf.push_str("test_process");
+                Ok(())
+            } else {
+                Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found"))
+            }
+        });
+
         let read_to_string_ctx = MockFsApi::read_to_string_context();
         read_to_string_ctx.expect().returning(|path| {
             if path.contains("memory.stat") {
@@ -80,19 +101,21 @@ mod tests {
                 Ok("52428800\n".to_string()) // 50MB
             } else if path.contains("memory.current") {
                 Ok("104857600\n".to_string()) // 100MB
-            } else if path.contains("cmdline") {
-                Ok("test_process".to_string()) // No newline or nulls
             } else {
                 Ok("0\n".to_string())
             }
         });
 
-        let list_dir_ctx = MockFsApi::list_dir_context();
-        list_dir_ctx.expect().returning(|path| {
+        let read_dir_ctx = MockFsApi::read_dir_context();
+        read_dir_ctx.expect().returning(|path| {
             if path == "/proc" {
-                Ok(vec!["1234".to_string()])
+                let vec = vec![OsString::from("1234")];
+                Ok(Box::new(vec.into_iter().map(Ok))
+                    as Box<dyn Iterator<Item = io::Result<OsString>>>)
             } else {
-                Ok(vec![])
+                let vec: Vec<OsString> = vec![];
+                Ok(Box::new(vec.into_iter().map(Ok))
+                    as Box<dyn Iterator<Item = io::Result<OsString>>>)
             }
         });
 
@@ -132,22 +155,28 @@ mod tests {
 
     #[test]
     fn test_assign_profile_with_additional_task_profiles() {
-        let list_dir_ctx = MockFsApi::list_dir_context();
-        list_dir_ctx.expect().returning(|path| {
+        let read_dir_ctx = MockFsApi::read_dir_context();
+        read_dir_ctx.expect().returning(|path| {
             if path == "/proc" {
-                Ok(vec!["1234".to_string()])
+                let vec = vec![OsString::from("1234")];
+                Ok(Box::new(vec.into_iter().map(Ok))
+                    as Box<dyn Iterator<Item = io::Result<OsString>>>)
             } else {
-                Ok(vec![])
+                let vec: Vec<OsString> = vec![];
+                Ok(Box::new(vec.into_iter().map(Ok))
+                    as Box<dyn Iterator<Item = io::Result<OsString>>>)
             }
         });
 
         let get_uid_ctx = MockFsApi::get_uid_context();
         get_uid_ctx.expect().returning(|_path| Ok(1000));
 
-        let read_string_ctx = MockFsApi::read_to_string_context();
-        read_string_ctx.expect().returning(|path| {
+        let read_into_string_ctx = MockFsApi::read_into_string_context();
+        read_into_string_ctx.expect().returning(|path, buf| {
             if path == "/proc/1234/cmdline" {
-                Ok("test_process\0".to_string())
+                buf.clear();
+                buf.push_str("test_process\0");
+                Ok(())
             } else {
                 Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found"))
             }
