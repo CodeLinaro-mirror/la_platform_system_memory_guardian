@@ -129,4 +129,58 @@ mod tests {
 
         assert_eq!(result, crate::HighMemoryEventResult::KilledDueToHighAnonMemory);
     }
+
+    #[test]
+    fn test_assign_profile_with_additional_task_profiles() {
+        let list_dir_ctx = MockFsApi::list_dir_context();
+        list_dir_ctx.expect().returning(|path| {
+            if path == "/proc" {
+                Ok(vec!["1234".to_string()])
+            } else {
+                Ok(vec![])
+            }
+        });
+
+        let get_uid_ctx = MockFsApi::get_uid_context();
+        get_uid_ctx.expect().returning(|_path| Ok(1000));
+
+        let read_string_ctx = MockFsApi::read_to_string_context();
+        read_string_ctx.expect().returning(|path| {
+            if path == "/proc/1234/cmdline" {
+                Ok("test_process\0".to_string())
+            } else {
+                Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found"))
+            }
+        });
+
+        let set_profiles_ctx = MockProcessGroupApi::set_process_profiles_context();
+        let call_count = std::sync::atomic::AtomicUsize::new(0);
+        set_profiles_ctx.expect().times(3).returning(move |uid, pid, profiles| {
+            let count = call_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(uid, 1000);
+            assert_eq!(pid, 1234);
+            match count {
+                0 => assert_eq!(profiles, vec!["TestProfile".to_string()]),
+                1 => assert_eq!(profiles, vec!["TaskA".to_string()]),
+                2 => assert_eq!(profiles, vec!["TaskB".to_string()]),
+                _ => panic!("Unexpected call"),
+            }
+            Ok(())
+        });
+
+        let spec = Specification {
+            target_cmd: "test_process".to_string(),
+            uid: Some(1000),
+            reclaim_wait_time_secs: 5,
+            profile_info: crate::config::ProfileConfig::Both {
+                mem_limit_profile: "TestProfile".to_string(),
+                additional_task_profiles: vec!["TaskA".to_string(), "TaskB".to_string()],
+                anon_limit_in_mb: 50,
+            },
+        };
+
+        let process = Process::from(&spec).unwrap();
+        let success = process.assign_profile::<MockProcessGroupApi>(&spec);
+        assert!(success);
+    }
 }

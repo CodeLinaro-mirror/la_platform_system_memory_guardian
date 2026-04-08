@@ -134,6 +134,17 @@ impl ProfileConfig {
             _ => None,
         }
     }
+
+    pub fn get_additional_task_profiles(&self) -> Vec<String> {
+        match self {
+            Self::Both { additional_task_profiles, .. } => additional_task_profiles.clone(),
+            Self::LegacyBoth { additional_task_profiles: Some(profiles), .. } => profiles.clone(),
+            Self::ProfilesWithoutMemoryLimit { additional_task_profiles } => {
+                additional_task_profiles.clone()
+            }
+            _ => vec![],
+        }
+    }
 }
 
 impl fmt::Display for Specification {
