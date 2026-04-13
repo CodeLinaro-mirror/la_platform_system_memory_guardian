@@ -34,7 +34,7 @@ use super::MyError;
 use super::MyResult;
 
 #[cfg(unix)]
-extern "C" {
+unsafe extern "C" {
     fn pidfd_open(pid: c_int, flags: c_int) -> c_int;
 }
 

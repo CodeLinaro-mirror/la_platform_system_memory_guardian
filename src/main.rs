@@ -352,7 +352,7 @@ fn create_perfetto_trace(target_cmd: &str) -> io::Result<()> {
 
     let trace_template = include_str!("../heap_dump.cfg");
 
-    let random_msb: u32 = rand::thread_rng().gen();
+    let random_msb: u32 = rand::thread_rng().r#gen();
     let trace_config = trace_template
         .replace("TARGET_MSB", &random_msb.to_string())
         .replace("TARGET_CMDLINE", target_cmd);
