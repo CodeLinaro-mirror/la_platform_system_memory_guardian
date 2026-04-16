@@ -24,6 +24,12 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs;
 
+pub const VENDOR_CONFIG_PATH: &str = "/vendor/etc/pmgd/config.json";
+
+pub fn is_configured() -> bool {
+    std::path::Path::new(VENDOR_CONFIG_PATH).exists()
+}
+
 // The daemon configuration.  This is primarily used in development.
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub struct Configuration {
@@ -46,11 +52,10 @@ impl Configuration {
     }
 
     pub fn load_config() -> Self {
-        let vendor_config_path = "/vendor/etc/pmgd/config.json";
-        match Self::load_config_from_path(vendor_config_path) {
+        match Self::load_config_from_path(VENDOR_CONFIG_PATH) {
             Ok(config) => config,
             Err(e) => {
-                error!("failed to read {}: {}", vendor_config_path, e);
+                error!("failed to read {}: {}", VENDOR_CONFIG_PATH, e);
                 if !pmgd_flags::memory_guardian_uses_vendor_config() {
                     let profile_info = ProfileConfig::LegacyBoth {
                         mem_limit_profile: "SystemServerMemoryHighLimitP99".to_string(),

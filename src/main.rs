@@ -34,6 +34,8 @@ mod config;
 use config::Configuration;
 use config::Specification;
 
+use rustutils::android::system_properties;
+
 mod os_api;
 use os_api::ProcessGroupApi;
 use os_api::ProcessGroupApiImpl;
@@ -109,6 +111,13 @@ struct TargetMonitor {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let cmd = std::env::args().nth(1).unwrap_or_default();
+    if cmd == "--set-property" {
+        let value = if config::is_configured() { "true" } else { "false" };
+        system_properties::write("pmgd.configured", value).expect("set system property");
+        return Ok(());
+    }
+
     let _init_success = logger::init(
         logger::Config::default().with_tag_on_device("pmgd").with_max_level(LevelFilter::Trace),
     );

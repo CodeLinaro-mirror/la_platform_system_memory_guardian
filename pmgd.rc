@@ -20,9 +20,10 @@ service pmgd /system/bin/pmgd
     group system readproc misc
     disabled
 
-on property:sys.boot_completed=1
-    # The pmgd service always starts but it will suspend forever if the feature
-    # flag is disabled.
+on boot
+    exec /system/bin/pmgd --set-property
+
+on property:sys.boot_completed=1 && property:pmgd.configured=true
     enable pmgd
 
 on post-fs-data
