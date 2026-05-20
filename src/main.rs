@@ -16,16 +16,11 @@
 
 use atrace::AtraceTag;
 use inotify::{EventMask, WatchDescriptor};
-use log::{error, info, warn, LevelFilter};
+use log::{LevelFilter, error, info, warn};
 use nix::poll::PollTimeout;
 use nix::sys::epoll::EpollEvent;
-use rand::Rng;
 use std::error::Error;
 use std::fmt;
-use std::io;
-use std::io::Write;
-use std::process::Command;
-use std::process::Stdio;
 use std::thread;
 use std::time::Duration;
 use thiserror::Error;
@@ -51,8 +46,8 @@ use monitored_processes::MonitoredProcesses;
 
 mod memcg_proc_memory_util;
 use memcg_proc_memory_util::{
-    read_cgroup_memory_current_kb, read_cgroup_memory_high_kb, read_cgroup_memory_stat,
-    read_cgroup_memory_swap_kb, read_memory_high, CgroupMemStat,
+    CgroupMemStat, read_cgroup_memory_current_kb, read_cgroup_memory_high_kb,
+    read_cgroup_memory_stat, read_cgroup_memory_swap_kb, read_memory_high,
 };
 
 mod logging;
@@ -274,7 +269,6 @@ fn handle_memory_high_event<P: ProcessGroupApi>(
                 target_pid, anon_memory_in_mb, anon_limit_in_mb
             );
 
-            let _ = create_perfetto_trace(target_cmd);
             log_and_kill_process::<P>(
                 process,
                 target_cmd,
@@ -302,7 +296,6 @@ fn handle_memory_high_event<P: ProcessGroupApi>(
             if mem_curr >= mem_high {
                 warn!("checking if mem_curr {}mb >= mem_high {}mb", mem_curr, mem_high);
 
-                let _ = create_perfetto_trace(target_cmd);
                 log_and_kill_process::<P>(
                     process,
                     target_cmd,
@@ -335,7 +328,6 @@ fn handle_memory_high_event<P: ProcessGroupApi>(
                     let mem_stats = read_cgroup_memory_stat(uid, target_pid);
                     let swap_kb = read_cgroup_memory_swap_kb(uid, target_pid);
 
-                    let _ = create_perfetto_trace(target_cmd);
                     log_and_kill_process::<P>(
                         process,
                         target_cmd,
@@ -354,56 +346,9 @@ fn handle_memory_high_event<P: ProcessGroupApi>(
     HighMemoryEventResult::ReclaimSuccessful
 }
 
-fn create_perfetto_trace(target_cmd: &str) -> io::Result<()> {
-    if !pmgd_flags::heap_dump_enabled() {
-        return Ok(());
-    }
-
-    let trace_template = include_str!("../heap_dump.cfg");
-
-    let random_msb: u32 = rand::thread_rng().r#gen();
-    let trace_config = trace_template
-        .replace("TARGET_MSB", &random_msb.to_string())
-        .replace("TARGET_CMDLINE", target_cmd);
-
-    let args = vec!["-c", "-", "--txt", "--upload"];
-
-    let mut child = Command::new("/system/bin/perfetto")
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        if let Err(e) = stdin.write(trace_config.as_bytes()) {
-            info!("Failed to write to stdin: {}", e);
-        }
-        drop(stdin);
-    }
-
-    info!("Waiting for perfetto to finish and collecting output...");
-    let output = child.wait_with_output()?;
-
-    if output.status.success() {
-        let stdout_str = String::from_utf8_lossy(&output.stdout);
-        info!("Perfetto command succeeded!");
-        info!("--- Perfetto stdout ---\n{}", stdout_str);
-    } else {
-        let stderr_str = String::from_utf8_lossy(&output.stderr);
-        error!("Perfetto command failed with status: {}", output.status);
-        error!("--- Perfetto stderr ---\n{}", stderr_str);
-    }
-    Ok(())
-}
-
 impl fmt::Display for MonitoredProcess {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        if let Some(p) = &self.process {
-            p.fmt(f)
-        } else {
-            self.spec.fmt(f)
-        }
+        if let Some(p) = &self.process { p.fmt(f) } else { self.spec.fmt(f) }
     }
 }
 
