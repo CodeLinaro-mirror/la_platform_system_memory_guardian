@@ -35,9 +35,10 @@ memory event, `pmgd` performs the following actions:
 This evaluation cycle triggers on subsequent memory events until the process is killed or reclaim reduces its memory usage below the specified limits.
 
 ### System health features
+*  **System processes only:** `pmgd` only monitors system processes. Any target process configured with a UID >= 10000 (representing non-system / application processes) is ignored and filtered out during startup.
 *  **Reboot rate limiting:** To prevent boot loops or persistent crashes,
     `pmgd` tracks process kills in `/data/misc/pmgd/history.json`. The daemon
-    restricts processes to a single `pmgd`-initiated kill per device reboot.
+    restricts processes to a single `pmgd`-initiated kill per device reboot. Any target that has already been killed since the last device reboot is filtered out during startup.
 
 ## Configuration
 
@@ -54,8 +55,7 @@ defined by the following fields:
 
 *   `target_cmd` (String, required): The command name of the target process to
     be monitored (e.g., `"system_server"`).
-*   `uid` (Integer, optional): The user ID (UID) of the process. If omitted,
-    `pmgd` will apply the rule globally to any process matching `target_cmd`.
+*   `uid` (Integer, optional): The user ID (UID) of the process. Must be a system UID (UID < 10000). If the configured UID is >= 10000, the target is ignored. If omitted, `pmgd` will apply the rule globally to any process matching `target_cmd`.
 *   `reclaim_wait_time_secs` (Integer, optional): The grace period in seconds to
     wait for the memory to be reclaimed before evaluating the memory limit
     again. Defaults to `5` if omitted.

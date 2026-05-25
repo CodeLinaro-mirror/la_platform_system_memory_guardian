@@ -212,4 +212,75 @@ mod tests {
         let success = process.assign_profile::<MockProcessGroupApi>(&spec);
         assert!(success);
     }
+
+    #[test]
+    fn test_filter_valid_config_targets() {
+        use crate::config::Configuration;
+        use crate::config::ProfileConfig;
+        use crate::on_disk_utils::MemcgKillHistory;
+
+        let system_process = Specification {
+            target_cmd: "system_server".to_string(),
+            uid: Some(1000),
+            reclaim_wait_time_secs: 5,
+            profile_info: ProfileConfig::Both {
+                mem_limit_profile: "SystemServerMemoryHighLimit".to_string(),
+                additional_task_profiles: vec![],
+                anon_limit_in_mb: 500,
+            },
+        };
+
+        let non_system_process = Specification {
+            target_cmd: "com.android.untrusted_app".to_string(),
+            uid: Some(10000),
+            reclaim_wait_time_secs: 5,
+            profile_info: ProfileConfig::Both {
+                mem_limit_profile: "UntrustedAppMemoryLimit".to_string(),
+                additional_task_profiles: vec![],
+                anon_limit_in_mb: 200,
+            },
+        };
+
+        let global_system_process = Specification {
+            target_cmd: "global_system_daemon".to_string(),
+            uid: None,
+            reclaim_wait_time_secs: 5,
+            profile_info: ProfileConfig::Both {
+                mem_limit_profile: "GlobalSystemDaemonLimit".to_string(),
+                additional_task_profiles: vec![],
+                anon_limit_in_mb: 100,
+            },
+        };
+
+        let killed_system_process = Specification {
+            target_cmd: "killed_system_server".to_string(),
+            uid: Some(1000),
+            reclaim_wait_time_secs: 5,
+            profile_info: ProfileConfig::Both {
+                mem_limit_profile: "KilledSystemServerLimit".to_string(),
+                additional_task_profiles: vec![],
+                anon_limit_in_mb: 300,
+            },
+        };
+
+        let mut config = Configuration {
+            targets: vec![
+                system_process.clone(),
+                non_system_process.clone(),
+                global_system_process.clone(),
+                killed_system_process.clone(),
+            ],
+        };
+
+        let mut history = MemcgKillHistory::new();
+        history.record_kill_event("killed_system_server");
+
+        crate::filter_valid_config_targets(&mut config, &mut history);
+
+        assert_eq!(config.targets.len(), 2);
+        assert!(config.targets.contains(&system_process));
+        assert!(config.targets.contains(&global_system_process));
+        assert!(!config.targets.contains(&non_system_process));
+        assert!(!config.targets.contains(&killed_system_process));
+    }
 }

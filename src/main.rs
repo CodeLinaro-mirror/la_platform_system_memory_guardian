@@ -63,6 +63,8 @@ use watcher::Watcher;
 
 const HOLD_BACK_AFTER_SUCCESSFUL_RECLAIM_IN_SECONDS: u32 = 300;
 
+const FIRST_APPLICATION_UID: u32 = 10000;
+
 const WAIT_FOR_PERFETTO_INVOCATION_IN_SECONDS: u32 = 10;
 
 // Local error class that collects the different kinds of errors that might be reported.
@@ -126,7 +128,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let mut vendor_config = Configuration::load_config();
-    filter_valid_config_targets(&mut vendor_config);
+    {
+        let mut history = get_kill_history().lock().unwrap();
+        filter_valid_config_targets(&mut vendor_config, &mut history);
+    }
     if vendor_config.targets.is_empty() {
         warn!("The list of config targets is empty");
         nix::unistd::pause();
@@ -352,11 +357,24 @@ impl fmt::Display for MonitoredProcess {
     }
 }
 
-// remove any targets that have been killed since a device reboot
-fn filter_valid_config_targets(config: &mut Configuration) {
-    let mut history = get_kill_history().lock().unwrap();
-
+// Filter invalid targets:
+// - Remove targets that are not system processes (UID < 10000)
+// - Remove targets that have been killed since a device reboot
+fn filter_valid_config_targets(
+    config: &mut Configuration,
+    history: &mut crate::on_disk_utils::MemcgKillHistory,
+) {
     config.targets.retain(|target_process| {
+        if let Some(uid) = target_process.uid {
+            if uid >= FIRST_APPLICATION_UID {
+                warn!(
+                    "Ignoring target {}: UID {} is not a system UID (< {})",
+                    target_process.target_cmd, uid, FIRST_APPLICATION_UID
+                );
+                return false;
+            }
+        }
+
         let was_killed_since_reboot = history.was_killed_since_reboot(&target_process.target_cmd);
 
         if was_killed_since_reboot {

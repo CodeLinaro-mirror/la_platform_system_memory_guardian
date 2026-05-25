@@ -15,7 +15,7 @@
 //! pmgd (process memory guardian) is a native daemon monitoring memcg memory for a process.
 //! This module contains the utilities to read MemcgV2 memory values for a process
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use atrace::AtraceTag;
 use log::error;
 use regex::Regex;
@@ -35,7 +35,6 @@ pub struct CgroupMemStat {
 }
 
 fn read_cgroup_base_path(uid: u32, pid: u32) -> PathBuf {
-    // TODO(b/467035873) Support Non-System processes
     let cgroup_base = format!("/sys/fs/cgroup/system/uid_{}/pid_{}/", uid, pid);
     PathBuf::from(&cgroup_base)
 }
