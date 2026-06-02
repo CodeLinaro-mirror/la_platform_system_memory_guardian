@@ -19,7 +19,7 @@ package {
 rust_defaults {
     name: "pmgd_defaults",
     crate_root: "src/main.rs",
-    srcs: [],
+    srcs: ["heap_dump.cfg"],
     rustlibs: [
         "libanyhow",
         "libatrace_rust",

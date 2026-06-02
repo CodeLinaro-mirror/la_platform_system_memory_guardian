@@ -19,8 +19,13 @@ use inotify::{EventMask, WatchDescriptor};
 use log::{LevelFilter, error, info, warn};
 use nix::poll::PollTimeout;
 use nix::sys::epoll::EpollEvent;
+use rand::Rng;
 use std::error::Error;
 use std::fmt;
+use std::io;
+use std::io::Write;
+use std::process::Command;
+use std::process::Stdio;
 use std::thread;
 use std::time::Duration;
 use thiserror::Error;
@@ -404,10 +409,62 @@ fn log_and_kill_process<P: ProcessGroupApi>(
             warn!("unsupported kill reason provided: {}", unknown_reason as i32);
         }
     }
-    // https://b.corp.google.com/issues/496121052#comment5
-    thread::sleep(Duration::from_secs(WAIT_FOR_PERFETTO_INVOCATION_IN_SECONDS.into()));
+    if let Err(e) = create_perfetto_trace(target_cmd) {
+        error!("Failed to create Perfetto trace: {}", e);
+    }
     process.kill::<P>();
     record_kill_event(target_cmd);
+}
+
+fn create_perfetto_trace(target_cmd: &str) -> io::Result<()> {
+    if target_cmd == "system_server" {
+        // For system_server, heap dumps are captured asynchronously by Perfetto via telemetry
+        // triggered by the kill atom, without guarantee on its end, we wait a generous amount
+        // of time. See internal bug b/496121052#comment5.
+        thread::sleep(Duration::from_secs(WAIT_FOR_PERFETTO_INVOCATION_IN_SECONDS.into()));
+        return Ok(());
+    }
+
+    if !pmgd_flags::heap_dump_enabled() {
+        return Ok(());
+    }
+
+    let trace_template = include_str!("../heap_dump.cfg");
+
+    let random_msb: u32 = rand::thread_rng().r#gen();
+    let trace_config = trace_template
+        .replace("TARGET_MSB", &random_msb.to_string())
+        .replace("TARGET_CMDLINE", target_cmd);
+
+    let args = ["-c", "-", "--txt", "--upload"];
+
+    let mut child = Command::new("/system/bin/perfetto")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Err(e) = stdin.write(trace_config.as_bytes()) {
+            info!("Failed to write to stdin: {}", e);
+        }
+        drop(stdin);
+    }
+
+    info!("Waiting for perfetto to finish and collecting output...");
+    let output = child.wait_with_output()?;
+
+    if output.status.success() {
+        let stdout_str = String::from_utf8_lossy(&output.stdout);
+        info!("Perfetto command succeeded!");
+        info!("--- Perfetto stdout ---\n{}", stdout_str);
+    } else {
+        let stderr_str = String::from_utf8_lossy(&output.stderr);
+        error!("Perfetto command failed with status: {}", output.status);
+        error!("--- Perfetto stderr ---\n{}", stderr_str);
+    }
+    Ok(())
 }
 
 fn record_kill_event(process_name: &str) {
