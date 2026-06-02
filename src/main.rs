@@ -90,7 +90,6 @@ enum HighMemoryEventResult {
     KilledDueToInsufficientReclaim,
     NoOpDueToInvalidConfigParsing,
     NoOpDueToFailedCgroupRead,
-    NoOpDueToDisabledKill, // TODO remove once process_kill_enabled is removed
     ReclaimSuccessful,
 }
 
@@ -255,12 +254,6 @@ fn handle_memory_high_event<P: ProcessGroupApi>(
         let target_cmd = monitored_process.get_target_cmd();
 
         log_threshold_exceeded(uid as i32, target_cmd, &mem_stats, swap_kb);
-
-        // LINT.IfChange
-        if !pmgd_flags::process_kill_enabled() {
-            // LINT.ThenChange(HighMemoryEventResult)
-            return HighMemoryEventResult::NoOpDueToDisabledKill;
-        }
 
         let Some(anon_limit_in_mb) = monitored_process.get_profile_anon_limit() else {
             return HighMemoryEventResult::NoOpDueToInvalidConfigParsing;
