@@ -68,7 +68,7 @@ mod tests {
             reclaim_wait_time_secs: 5,
             profile_info: crate::config::ProfileConfig::Both {
                 mem_limit_profile: "SystemServerMemoryHighLimit".to_string(),
-                additional_task_profiles: vec![],
+                additional_task_profiles: None,
                 anon_limit_in_mb: 500,
             },
         };
@@ -133,7 +133,7 @@ mod tests {
             reclaim_wait_time_secs: 1,
             profile_info: crate::config::ProfileConfig::Both {
                 mem_limit_profile: "TestProfile".to_string(),
-                additional_task_profiles: vec![],
+                additional_task_profiles: None,
                 anon_limit_in_mb: 50,
             },
         };
@@ -203,7 +203,7 @@ mod tests {
             reclaim_wait_time_secs: 5,
             profile_info: crate::config::ProfileConfig::Both {
                 mem_limit_profile: "TestProfile".to_string(),
-                additional_task_profiles: vec!["TaskA".to_string(), "TaskB".to_string()],
+                additional_task_profiles: Some(vec!["TaskA".to_string(), "TaskB".to_string()]),
                 anon_limit_in_mb: 50,
             },
         };
@@ -225,7 +225,7 @@ mod tests {
             reclaim_wait_time_secs: 5,
             profile_info: ProfileConfig::Both {
                 mem_limit_profile: "SystemServerMemoryHighLimit".to_string(),
-                additional_task_profiles: vec![],
+                additional_task_profiles: None,
                 anon_limit_in_mb: 500,
             },
         };
@@ -236,7 +236,7 @@ mod tests {
             reclaim_wait_time_secs: 5,
             profile_info: ProfileConfig::Both {
                 mem_limit_profile: "UntrustedAppMemoryLimit".to_string(),
-                additional_task_profiles: vec![],
+                additional_task_profiles: None,
                 anon_limit_in_mb: 200,
             },
         };
@@ -247,7 +247,7 @@ mod tests {
             reclaim_wait_time_secs: 5,
             profile_info: ProfileConfig::Both {
                 mem_limit_profile: "GlobalSystemDaemonLimit".to_string(),
-                additional_task_profiles: vec![],
+                additional_task_profiles: None,
                 anon_limit_in_mb: 100,
             },
         };
@@ -258,7 +258,7 @@ mod tests {
             reclaim_wait_time_secs: 5,
             profile_info: ProfileConfig::Both {
                 mem_limit_profile: "KilledSystemServerLimit".to_string(),
-                additional_task_profiles: vec![],
+                additional_task_profiles: None,
                 anon_limit_in_mb: 300,
             },
         };

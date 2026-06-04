@@ -56,24 +56,7 @@ impl Configuration {
             Ok(config) => config,
             Err(e) => {
                 error!("failed to read {}: {}", VENDOR_CONFIG_PATH, e);
-                if !pmgd_flags::memory_guardian_uses_vendor_config() {
-                    let profile_info = ProfileConfig::LegacyBoth {
-                        mem_limit_profile: "SystemServerMemoryHighLimitP99".to_string(),
-                        additional_task_profiles: None,
-                        anon_limit_in_mb: None,
-                    };
-
-                    Self {
-                        targets: vec![Specification {
-                            target_cmd: "system_server".to_string(),
-                            uid: Some(1000),
-                            reclaim_wait_time_secs: default_reclaim_wait_time(),
-                            profile_info,
-                        }],
-                    }
-                } else {
-                    Self { targets: vec![] }
-                }
+                Self { targets: vec![] }
             }
         }
     }
@@ -98,21 +81,16 @@ pub struct Specification {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(untagged)]
+#[serde(deny_unknown_fields)]
 pub enum ProfileConfig {
-    // Deprecate after memory_guardian_uses_vendor_config
-    Both {
-        mem_limit_profile: String,
-        additional_task_profiles: Vec<String>,
-        anon_limit_in_mb: u32,
-    },
     MemoryLimitOnly {
         mem_limit_profile: String,
         anon_limit_in_mb: u32,
     },
-    LegacyBoth {
+    Both {
         mem_limit_profile: String,
         additional_task_profiles: Option<Vec<String>>,
-        anon_limit_in_mb: Option<u32>,
+        anon_limit_in_mb: u32,
     },
     ProfilesWithoutMemoryLimit {
         additional_task_profiles: Vec<String>,
@@ -122,8 +100,7 @@ pub enum ProfileConfig {
 impl ProfileConfig {
     pub fn get_mem_limit_profile(&self) -> Option<String> {
         match self {
-            Self::LegacyBoth { mem_limit_profile, .. }
-            | Self::Both { mem_limit_profile, .. }
+            Self::Both { mem_limit_profile, .. }
             | Self::MemoryLimitOnly { mem_limit_profile, .. } => {
                 Some(mem_limit_profile.to_string())
             }
@@ -135,15 +112,13 @@ impl ProfileConfig {
         match self {
             Self::Both { anon_limit_in_mb, .. }
             | Self::MemoryLimitOnly { anon_limit_in_mb, .. } => Some(*anon_limit_in_mb),
-            Self::LegacyBoth { anon_limit_in_mb, .. } => *anon_limit_in_mb,
             _ => None,
         }
     }
 
     pub fn get_additional_task_profiles(&self) -> Vec<String> {
         match self {
-            Self::Both { additional_task_profiles, .. } => additional_task_profiles.clone(),
-            Self::LegacyBoth { additional_task_profiles: Some(profiles), .. } => profiles.clone(),
+            Self::Both { additional_task_profiles: Some(profiles), .. } => profiles.clone(),
             Self::ProfilesWithoutMemoryLimit { additional_task_profiles } => {
                 additional_task_profiles.clone()
             }

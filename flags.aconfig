@@ -8,12 +8,6 @@ flag {
   bug: "434681786"
 }
 
-flag {
-  name: "memory_guardian_uses_vendor_config"
-  namespace: "system_performance"
-  description: "This flag controls whether PMGD uses a vendor config to monitor procesess"
-  bug: "469171835"
-}
 
 flag {
   name: "process_kill_enabled"
