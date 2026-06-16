@@ -78,8 +78,8 @@ mod tests {
         assert_eq!(process.uid, 1000);
     }
 
-    #[tokio::test]
-    async fn test_handle_memory_high_event_kill_success_kill_due_to_high_anon_memory() {
+    #[test]
+    fn test_handle_memory_high_event_kill_success_kill_due_to_high_anon_memory() {
         let read_into_string_ctx = MockFsApi::read_into_string_context();
         read_into_string_ctx.expect().returning(|path, buf| {
             if path.contains("cmdline") {
@@ -148,8 +148,7 @@ mod tests {
             ignore: false,
         };
 
-        let result =
-            crate::handle_memory_high_event::<MockProcessGroupApi>(&mut monitored_process).await;
+        let result = crate::handle_memory_high_event::<MockProcessGroupApi>(&mut monitored_process);
 
         assert_eq!(result, crate::HighMemoryEventResult::KilledDueToHighAnonMemory);
     }

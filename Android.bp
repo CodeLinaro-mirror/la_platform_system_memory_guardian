@@ -38,7 +38,6 @@ rust_defaults {
         "libserde_json",
         "libstatslog_rust",
         "libpmgd_statslog",
-        "libtokio",
     ],
 }
 
