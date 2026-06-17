@@ -171,11 +171,6 @@ fn monitor_processes(config: &Configuration) -> MyResult<()> {
         return Ok(());
     }
 
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| MyError::Application { msg: e.to_string() })?;
-
     // Buffer to receive the inotify events, hoisted out of the loop.
     let mut buffer = [0u8; 4096];
     // The monitor loop.  Update processes and then wait for events.
@@ -185,7 +180,7 @@ fn monitor_processes(config: &Configuration) -> MyResult<()> {
             let _ = atrace::begin_scoped_event(AtraceTag::ActivityManager, "memory_events");
             if let Ok(events) = watcher.inotify.read_events(&mut buffer) {
                 for e in events {
-                    memory_event(e, processes_to_update, &mut watcher, &rt);
+                    memory_event(e, processes_to_update, &mut watcher);
                 }
             }
         }
@@ -204,7 +199,6 @@ fn memory_event(
     e: inotify::Event<&std::ffi::OsStr>,
     targets: &mut Vec<MonitoredProcess>,
     watcher: &mut Watcher,
-    rt: &tokio::runtime::Runtime,
 ) {
     atrace::trace_method!(AtraceTag::ActivityManager);
     // High-memory events are trigged by a MODIFY event.  Other events are likely process
@@ -227,7 +221,7 @@ fn memory_event(
                     if new_high > proc.high_events {
                         // Ensure high events are updated
                         proc.high_events = new_high;
-                        match rt.block_on(handle_memory_high_event::<ProcessGroupApiImpl>(t)) {
+                        match handle_memory_high_event::<ProcessGroupApiImpl>(t) {
                             res if res != HighMemoryEventResult::ReclaimSuccessful => {
                                 t.detach_process(watcher);
                             }
@@ -236,9 +230,9 @@ fn memory_event(
                                     "Not Detaching, throttling for {} seconds",
                                     HOLD_BACK_AFTER_SUCCESSFUL_RECLAIM_IN_SECONDS
                                 );
-                                rt.block_on(tokio::time::sleep(Duration::from_secs(
+                                thread::sleep(Duration::from_secs(
                                     HOLD_BACK_AFTER_SUCCESSFUL_RECLAIM_IN_SECONDS.into(),
-                                )));
+                                ));
                             }
                         }
                     } else {
@@ -252,7 +246,7 @@ fn memory_event(
 
 // Handle a high-memory event.  A heap dump is triggered and the process is killed.  This method
 // does nothing if the process has been handled once already.
-async fn handle_memory_high_event<P: ProcessGroupApi>(
+fn handle_memory_high_event<P: ProcessGroupApi>(
     monitored_process: &mut MonitoredProcess,
 ) -> HighMemoryEventResult {
     atrace::trace_method!(AtraceTag::ActivityManager);
@@ -292,13 +286,12 @@ async fn handle_memory_high_event<P: ProcessGroupApi>(
                 uid,
                 &mem_stats,
                 swap_kb,
-            )
-            .await;
+            );
             return HighMemoryEventResult::KilledDueToHighAnonMemory;
         } else {
             let reclaim_time_secs = monitored_process.get_spec_reclaim_wait_time_secs();
             info!("Waiting for memory reclaim for {} seconds", reclaim_time_secs);
-            tokio::time::sleep(Duration::from_secs(reclaim_time_secs.into())).await;
+            thread::sleep(Duration::from_secs(reclaim_time_secs.into()));
 
             let mem_high_opt = read_cgroup_memory_high_kb(uid, target_pid);
             let mem_curr_opt = read_cgroup_memory_current_kb(uid, target_pid);
@@ -320,12 +313,11 @@ async fn handle_memory_high_event<P: ProcessGroupApi>(
                     uid,
                     &mem_stats,
                     swap_kb,
-                )
-                .await;
+                );
                 return HighMemoryEventResult::KilledDueToHighAnonMemory;
             } else {
                 info!("Waiting for memory reclaim for {} seconds", reclaim_time_secs);
-                tokio::time::sleep(Duration::from_secs(reclaim_time_secs.into())).await;
+                thread::sleep(Duration::from_secs(reclaim_time_secs.into()));
 
                 let mem_high_opt = read_cgroup_memory_high_kb(uid, target_pid);
                 let mem_curr_opt = read_cgroup_memory_current_kb(uid, target_pid);
@@ -353,8 +345,7 @@ async fn handle_memory_high_event<P: ProcessGroupApi>(
                         uid,
                         &mem_stats,
                         swap_kb,
-                    )
-                    .await;
+                    );
                     return HighMemoryEventResult::KilledDueToInsufficientReclaim;
                 }
             }
@@ -399,7 +390,7 @@ fn filter_valid_config_targets(
 }
 
 // Log memory breach and kill the process
-async fn log_and_kill_process<P: ProcessGroupApi>(
+fn log_and_kill_process<P: ProcessGroupApi>(
     process: &Process,
     target_cmd: &str,
     kill_reason: KillReason,
