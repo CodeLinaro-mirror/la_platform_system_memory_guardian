@@ -78,8 +78,8 @@ mod tests {
         assert_eq!(process.uid, 1000);
     }
 
-    #[test]
-    fn test_handle_memory_high_event_kill_success_kill_due_to_high_anon_memory() {
+    #[tokio::test]
+    async fn test_handle_memory_high_event_kill_success_kill_due_to_high_anon_memory() {
         let read_into_string_ctx = MockFsApi::read_into_string_context();
         read_into_string_ctx.expect().returning(|path, buf| {
             if path.contains("cmdline") {
@@ -148,7 +148,8 @@ mod tests {
             ignore: false,
         };
 
-        let result = crate::handle_memory_high_event::<MockProcessGroupApi>(&mut monitored_process);
+        let result =
+            crate::handle_memory_high_event::<MockProcessGroupApi>(&mut monitored_process).await;
 
         assert_eq!(result, crate::HighMemoryEventResult::KilledDueToHighAnonMemory);
     }
@@ -282,5 +283,107 @@ mod tests {
         assert!(config.targets.contains(&global_system_process));
         assert!(!config.targets.contains(&non_system_process));
         assert!(!config.targets.contains(&killed_system_process));
+    }
+
+    #[test]
+    fn test_memory_event_throttling_does_not_panic_outside_runtime() {
+        let read_to_string_ctx = MockFsApi::read_to_string_context();
+        read_to_string_ctx.expect().returning(|path| {
+            if path.contains("memory.events") {
+                Ok("high 10\n".to_string())
+            } else if path.contains("memory.stat") {
+                Ok("anon 104857600\nfile 0\n".to_string())
+            } else if path.contains("memory.swap.current") {
+                Ok("0\n".to_string())
+            } else if path.contains("memory.high") {
+                Ok("209715200\n".to_string())
+            } else if path.contains("memory.current") {
+                Ok("104857600\n".to_string())
+            } else {
+                Ok("0\n".to_string())
+            }
+        });
+
+        let read_into_string_ctx = MockFsApi::read_into_string_context();
+        read_into_string_ctx.expect().returning(|path, buf| {
+            if path.contains("cmdline") {
+                buf.clear();
+                buf.push_str("test_process");
+                Ok(())
+            } else {
+                Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found"))
+            }
+        });
+
+        let read_dir_ctx = MockFsApi::read_dir_context();
+        read_dir_ctx.expect().returning(|path| {
+            if path == "/proc" {
+                let vec = vec![OsString::from("1234")];
+                Ok(Box::new(vec.into_iter().map(Ok))
+                    as Box<dyn Iterator<Item = io::Result<OsString>>>)
+            } else {
+                let vec: Vec<OsString> = vec![];
+                Ok(Box::new(vec.into_iter().map(Ok))
+                    as Box<dyn Iterator<Item = io::Result<OsString>>>)
+            }
+        });
+
+        let get_uid_ctx = MockFsApi::get_uid_context();
+        get_uid_ctx.expect().returning(|_path| Ok(1000));
+
+        let kill_ctx = MockProcessGroupApi::kill_process_group_context();
+        kill_ctx.expect().times(0);
+
+        let inotify = inotify::Inotify::init().unwrap();
+        let temp_dir = tempfile::tempdir().unwrap();
+        let temp_file = temp_dir.path().join("memory.events");
+        std::fs::write(&temp_file, "high 10\n").unwrap();
+        let wd = inotify.watches().add(&temp_file, inotify::WatchMask::MODIFY).unwrap();
+
+        let event = inotify::Event {
+            wd: wd.clone(),
+            mask: inotify::EventMask::MODIFY,
+            cookie: 0,
+            name: None,
+        };
+
+        let spec = Specification {
+            target_cmd: "test_process".to_string(),
+            uid: Some(1000),
+            reclaim_wait_time_secs: 1,
+            profile_info: crate::config::ProfileConfig::Both {
+                mem_limit_profile: "TestProfile".to_string(),
+                additional_task_profiles: None,
+                anon_limit_in_mb: 200,
+            },
+        };
+
+        let process = Process::from(&spec).unwrap();
+        let monitored_process = crate::MonitoredProcess {
+            spec,
+            process: Some(process),
+            monitor: Some(crate::TargetMonitor {
+                events_path: temp_file.to_str().unwrap().to_string(),
+                events_wd: wd,
+                high_events: 5,
+            }),
+            found: true,
+            handled: false,
+            ignore: false,
+        };
+
+        let mut targets = vec![monitored_process];
+        let mut watcher = crate::Watcher::new().unwrap();
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::memory_event::<MockProcessGroupApi>(event, &mut targets, &mut watcher, &rt);
+        }));
+
+        assert!(
+            result.is_ok(),
+            "memory_event panicked! Probably because tokio::time::sleep was invoked outside a runtime context."
+        );
     }
 }
