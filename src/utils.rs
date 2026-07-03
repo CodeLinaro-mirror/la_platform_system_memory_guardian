@@ -21,6 +21,7 @@ use std::fmt;
 use std::fs;
 use std::os::fd::{FromRawFd, OwnedFd};
 
+use crate::os_api::FsApi as _;
 #[cfg(not(test))]
 use crate::os_api::FsApiImpl as FsApi;
 #[cfg(test)]
@@ -29,7 +30,6 @@ use crate::os_api::MockFsApi as FsApi;
 use super::MyError;
 use super::MyResult;
 use super::config::Specification;
-use crate::os_api::FsApi as _;
 use crate::os_api::ProcessGroupApi;
 
 #[cfg(unix)]
@@ -44,7 +44,7 @@ pub struct Process {
     pub uid: u32,
 
     // The path to the /proc entry for this process
-    cmd_path: String,
+    pub(crate) cmd_path: String,
 
     // A pidfd
     pub pfd: Option<OwnedFd>,
@@ -54,6 +54,11 @@ impl Process {
     // Return the path to the memory.events file in the cgroup.
     pub fn events_path(&self) -> String {
         format!("{}/memory.events", self.cgroup_path())
+    }
+
+    // Return the path to the memory.high file in the cgroup.
+    pub fn memory_high_path(&self) -> String {
+        format!("{}/memory.high", self.cgroup_path())
     }
 
     // Return the cgroup path for a process.

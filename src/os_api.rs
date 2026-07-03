@@ -14,10 +14,33 @@
 
 //! This module provides a mockable interface for OS/filesystem operations.
 
+#[cfg(target_os = "android")]
+use rustutils::android::system_properties;
 use std::ffi::OsString;
 use std::io;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
+
+#[cfg_attr(any(test, feature = "test_utils"), mockall::automock)]
+pub trait SystemPropertiesApi {
+    fn read(key: &str) -> std::result::Result<Option<String>, ()>;
+}
+
+pub struct SystemPropertiesApiImpl;
+
+impl SystemPropertiesApi for SystemPropertiesApiImpl {
+    fn read(key: &str) -> std::result::Result<Option<String>, ()> {
+        #[cfg(target_os = "android")]
+        {
+            system_properties::read(key).map_err(|_| ())
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = key;
+            Ok(None)
+        }
+    }
+}
 
 #[cfg_attr(any(test, feature = "test_utils"), mockall::automock)]
 pub trait FsApi {
@@ -28,6 +51,8 @@ pub trait FsApi {
     fn read_dir(path: &str) -> io::Result<Box<dyn Iterator<Item = io::Result<OsString>>>>;
 
     fn get_uid(path: &str) -> io::Result<u32>;
+
+    fn write(path: &str, contents: &[u8]) -> io::Result<()>;
 }
 
 #[allow(dead_code)]
@@ -63,12 +88,16 @@ impl FsApi for FsApiImpl {
             Ok(0)
         }
     }
+
+    fn write(path: &str, contents: &[u8]) -> io::Result<()> {
+        std::fs::write(path, contents)
+    }
 }
 
 #[cfg_attr(any(test, feature = "test_utils"), mockall::automock)]
 pub trait ProcessGroupApi {
     fn kill_process_group(uid: u32, pid: i32, signal: i32)
-        -> std::result::Result<(), &'static str>;
+    -> std::result::Result<(), &'static str>;
     fn set_process_profiles(
         uid: u32,
         pid: i32,
@@ -94,5 +123,18 @@ impl ProcessGroupApi for ProcessGroupApiImpl {
     ) -> std::result::Result<(), &'static str> {
         let profiles_ref: Vec<&str> = profiles.iter().map(|s| s.as_str()).collect();
         processgroup::processgroup::set_process_profiles(uid, pid, &profiles_ref)
+    }
+}
+
+#[cfg_attr(any(test, feature = "test_utils"), mockall::automock)]
+pub trait PauseApi {
+    fn pause();
+}
+
+pub struct PauseApiImpl;
+
+impl PauseApi for PauseApiImpl {
+    fn pause() {
+        nix::unistd::pause();
     }
 }

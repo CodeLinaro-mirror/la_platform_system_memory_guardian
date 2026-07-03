@@ -15,8 +15,10 @@
 #[cfg(test)]
 mod tests {
     use crate::config::Specification;
-    use crate::os_api::MockFsApi;
-    use crate::os_api::MockProcessGroupApi;
+    use crate::os_api::{
+        FsApi, FsApiImpl, MockFsApi, MockPauseApi, MockProcessGroupApi, MockSystemPropertiesApi,
+        SystemPropertiesApi, SystemPropertiesApiImpl,
+    };
     use crate::utils::Process;
     use std::ffi::OsString;
     use std::io;
@@ -385,5 +387,199 @@ mod tests {
             result.is_ok(),
             "memory_event panicked! Probably because tokio::time::sleep was invoked outside a runtime context."
         );
+    }
+
+    #[test]
+    fn test_process_memory_high_path() {
+        let process =
+            Process { pid: 1234, uid: 1000, cmd_path: "/proc/1234/cmdline".to_string(), pfd: None };
+        assert_eq!(
+            process.memory_high_path(),
+            "/sys/fs/cgroup/system/uid_1000/pid_1234/memory.high"
+        );
+    }
+
+    #[test]
+    fn test_reset_memory_high_limit_success() {
+        let write_ctx = MockFsApi::write_context();
+        write_ctx.expect().times(1).returning(|path, contents| {
+            assert_eq!(path, "/sys/fs/cgroup/system/uid_1000/pid_1234/memory.high");
+            assert_eq!(contents, b"max\n");
+            Ok(())
+        });
+
+        let process =
+            Process { pid: 1234, uid: 1000, cmd_path: "/proc/1234/cmdline".to_string(), pfd: None };
+
+        crate::memcg_proc_memory_util::reset_memory_high_limit(&process);
+    }
+
+    #[test]
+    fn test_reset_memory_high_limit_failure() {
+        let write_ctx = MockFsApi::write_context();
+        write_ctx.expect().times(1).returning(|_path, _contents| {
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "permission denied"))
+        });
+
+        let process =
+            Process { pid: 1234, uid: 1000, cmd_path: "/proc/1234/cmdline".to_string(), pfd: None };
+
+        crate::memcg_proc_memory_util::reset_memory_high_limit(&process);
+    }
+
+    #[test]
+    fn test_teardown_all_processes() {
+        let write_ctx = MockFsApi::write_context();
+        write_ctx.expect().times(1).returning(|_path, _contents| Ok(()));
+
+        let spec = Specification {
+            target_cmd: "test_process".to_string(),
+            uid: Some(1000),
+            reclaim_wait_time_secs: 1,
+            profile_info: crate::config::ProfileConfig::Both {
+                mem_limit_profile: "TestProfile".to_string(),
+                additional_task_profiles: None,
+                anon_limit_in_mb: 50,
+            },
+        };
+
+        let process =
+            Process { pid: 1234, uid: 1000, cmd_path: "/proc/1234/cmdline".to_string(), pfd: None };
+
+        let monitored_process = crate::MonitoredProcess {
+            spec,
+            process: Some(process),
+            monitor: None,
+            found: true,
+            handled: false,
+            ignore: false,
+        };
+
+        let mut targets = vec![monitored_process];
+        let mut watcher = crate::Watcher::new().unwrap();
+
+        crate::teardown_all_processes(&mut targets, &mut watcher);
+
+        assert!(targets[0].monitor.is_none());
+    }
+
+    #[test]
+    fn test_is_kill_switch_on_branches() {
+        let sys_props_ctx = MockSystemPropertiesApi::read_context();
+        let call_count = std::sync::atomic::AtomicUsize::new(0);
+        sys_props_ctx.expect().times(4).returning(move |_key| {
+            let count = call_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match count {
+                0 => Ok(Some("true".to_string())),
+                1 => Ok(Some("  TrUe \n".to_string())),
+                2 => Ok(Some("false".to_string())),
+                3 => Ok(Some("other_val".to_string())),
+                _ => Ok(None),
+            }
+        });
+
+        assert!(crate::is_kill_switch_on::<MockSystemPropertiesApi>());
+        assert!(crate::is_kill_switch_on::<MockSystemPropertiesApi>());
+        assert!(!crate::is_kill_switch_on::<MockSystemPropertiesApi>());
+        assert!(!crate::is_kill_switch_on::<MockSystemPropertiesApi>());
+    }
+
+    #[test]
+    fn test_check_startup_kill_switch_on() {
+        let sys_props_ctx = MockSystemPropertiesApi::read_context();
+        sys_props_ctx.expect().times(1).returning(|_| Ok(Some("true".to_string())));
+
+        let pause_ctx = MockPauseApi::pause_context();
+        pause_ctx.expect().times(1).returning(|| ());
+
+        let is_on = crate::check_startup_kill_switch::<MockSystemPropertiesApi, MockPauseApi>();
+        assert!(is_on);
+    }
+
+    #[test]
+    fn test_check_startup_kill_switch_off() {
+        let sys_props_ctx = MockSystemPropertiesApi::read_context();
+        sys_props_ctx.expect().times(1).returning(|_| Ok(Some("false".to_string())));
+
+        let pause_ctx = MockPauseApi::pause_context();
+        pause_ctx.expect().times(0);
+
+        let is_on = crate::check_startup_kill_switch::<MockSystemPropertiesApi, MockPauseApi>();
+        assert!(!is_on);
+    }
+
+    #[test]
+    fn test_monitor_processes_kill_switch_on() {
+        let sys_props_ctx = MockSystemPropertiesApi::read_context();
+        sys_props_ctx.expect().returning(|_| Ok(Some("true".to_string())));
+
+        let pause_ctx = MockPauseApi::pause_context();
+        pause_ctx.expect().times(1).returning(|| ());
+
+        let read_dir_ctx = MockFsApi::read_dir_context();
+        read_dir_ctx.expect().returning(|path| {
+            if path == "/proc" {
+                let vec = vec![OsString::from("1234")];
+                Ok(Box::new(vec.into_iter().map(Ok))
+                    as Box<dyn Iterator<Item = io::Result<OsString>>>)
+            } else {
+                let vec: Vec<OsString> = vec![];
+                Ok(Box::new(vec.into_iter().map(Ok))
+                    as Box<dyn Iterator<Item = io::Result<OsString>>>)
+            }
+        });
+
+        let get_uid_ctx = MockFsApi::get_uid_context();
+        get_uid_ctx.expect().returning(|_| Ok(1000));
+
+        let read_into_string_ctx = MockFsApi::read_into_string_context();
+        read_into_string_ctx.expect().returning(|path, buf| {
+            if path == "/proc/1234/cmdline" {
+                buf.clear();
+                buf.push_str("test_process\0");
+                Ok(())
+            } else {
+                Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not found"))
+            }
+        });
+
+        let write_ctx = MockFsApi::write_context();
+        write_ctx.expect().returning(|_, _| Ok(()));
+
+        let spec = Specification {
+            target_cmd: "test_process".to_string(),
+            uid: Some(1000),
+            reclaim_wait_time_secs: 1,
+            profile_info: crate::config::ProfileConfig::Both {
+                mem_limit_profile: "TestProfile".to_string(),
+                additional_task_profiles: None,
+                anon_limit_in_mb: 50,
+            },
+        };
+
+        let config = crate::Configuration { targets: vec![spec] };
+
+        let res = crate::monitor_processes_impl::<
+            MockSystemPropertiesApi,
+            MockPauseApi,
+            MockProcessGroupApi,
+        >(&config);
+
+        assert!(res.is_ok());
+    }
+
+    #[test]
+    fn test_system_properties_api_impl() {
+        let res = SystemPropertiesApiImpl::read("test.key");
+        assert!(res.is_ok());
+    }
+
+    #[test]
+    fn test_fs_api_impl_write() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let file_path = temp_dir.path().join("test_write.txt");
+        let res = FsApiImpl::write(file_path.to_str().unwrap(), b"test content");
+        assert!(res.is_ok());
+        assert_eq!(std::fs::read_to_string(file_path).unwrap(), "test content");
     }
 }
