@@ -26,12 +26,11 @@ use crate::os_api::FsApiImpl as FsApi;
 #[cfg(test)]
 use crate::os_api::MockFsApi as FsApi;
 
-use crate::os_api::FsApi as _;
-use crate::os_api::ProcessGroupApi;
-
-use super::config::Specification;
 use super::MyError;
 use super::MyResult;
+use super::config::Specification;
+use crate::os_api::FsApi as _;
+use crate::os_api::ProcessGroupApi;
 
 #[cfg(unix)]
 unsafe extern "C" {
@@ -170,11 +169,7 @@ impl Process {
     // The OS sometimes supplies fixed-width strings that are padded with nulls.  Take an input
     // string and trim it to the first trailing null (if any).
     fn trim_nulls(s: &str) -> &str {
-        if let Some(i) = s.find('\0') {
-            &s[0..i]
-        } else {
-            s
-        }
+        if let Some(i) = s.find('\0') { &s[0..i] } else { s }
     }
 
     // Return a pidfd for a process.
