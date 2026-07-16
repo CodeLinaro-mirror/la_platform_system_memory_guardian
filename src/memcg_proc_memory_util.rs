@@ -36,8 +36,11 @@ pub struct CgroupMemStat {
     pub file_kilobytes: u32,
 }
 
+use crate::utils::FIRST_APPLICATION_UID;
+
 fn read_cgroup_base_path(uid: u32, pid: u32) -> PathBuf {
-    let cgroup_base = format!("/sys/fs/cgroup/system/uid_{}/pid_{}/", uid, pid);
+    let group = if uid < FIRST_APPLICATION_UID { "system" } else { "apps" };
+    let cgroup_base = format!("/sys/fs/cgroup/{}/uid_{}/pid_{}/", group, uid, pid);
     PathBuf::from(&cgroup_base)
 }
 

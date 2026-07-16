@@ -43,6 +43,7 @@ impl Watcher {
         // because that file system does not play nice with inotify.
         let flags = WatchMask::CREATE;
         let _cs_wd = inotify.watches().add("/sys/fs/cgroup/system", flags);
+        let _apps_wd = inotify.watches().add("/sys/fs/cgroup/apps", flags);
 
         // Now create a poller to watch the inotify object, with a timeout.
         let ifd = inotify.as_fd();

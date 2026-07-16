@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::Configuration;
+use super::FIRST_APPLICATION_UID;
 use super::Process;
 use super::Specification;
 use super::TargetMonitor;
@@ -76,6 +77,13 @@ impl MonitoredProcesses {
             if !t.found {
                 if let Ok(p) = Process::from(&t.spec) {
                     let key = format!("{} - {}", t.spec.target_cmd, p);
+
+                    if p.uid >= FIRST_APPLICATION_UID {
+                        warn!(
+                            "Target {}: acquired process has non-system application UID {} (>= {}).",
+                            t.spec.target_cmd, p.uid, FIRST_APPLICATION_UID
+                        );
+                    }
 
                     if !p.assign_profile::<crate::os_api::ProcessGroupApiImpl>(&t.spec) {
                         warn!("failed to configure {} - ignoring", key);

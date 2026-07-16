@@ -63,7 +63,7 @@ use logging::{log_anon_memory_breach, log_threshold_exceeded, log_total_memory_b
 use statslog_rust::memcg_memory_process_kill_event::KillReason;
 
 mod utils;
-use utils::Process;
+use utils::{FIRST_APPLICATION_UID, Process};
 
 mod watcher;
 use watcher::Watcher;
@@ -72,8 +72,6 @@ use watcher::Watcher;
 const HOLD_BACK_AFTER_SUCCESSFUL_RECLAIM_IN_SECONDS: u32 = 300;
 #[cfg(test)]
 const HOLD_BACK_AFTER_SUCCESSFUL_RECLAIM_IN_SECONDS: u32 = 1;
-
-const FIRST_APPLICATION_UID: u32 = 10000;
 
 const WAIT_FOR_PERFETTO_INVOCATION_IN_SECONDS: u32 = 10;
 
@@ -233,7 +231,7 @@ fn monitor_processes_impl<SP: SystemPropertiesApi, S: PauseApi, P: ProcessGroupA
             let _ = atrace::begin_scoped_event(AtraceTag::ActivityManager, "memory_events");
             if let Ok(events) = watcher.inotify.read_events(&mut buffer) {
                 for e in events {
-                    memory_event::<P>(e, processes_to_update, &mut watcher, &rt);
+                    memory_event::<P, SP, S>(e, processes_to_update, &mut watcher, &rt);
                 }
             }
         }
@@ -258,7 +256,7 @@ fn teardown_all_processes(targets: &mut [MonitoredProcess], watcher: &mut Watche
 }
 
 // Process a single inotify event.
-fn memory_event<P: ProcessGroupApi>(
+fn memory_event<P: ProcessGroupApi, SP: SystemPropertiesApi, S: PauseApi>(
     e: inotify::Event<&std::ffi::OsStr>,
     targets: &mut Vec<MonitoredProcess>,
     watcher: &mut Watcher,
@@ -271,6 +269,12 @@ fn memory_event<P: ProcessGroupApi>(
         return;
     }
 
+    if is_kill_switch_on::<SP>() {
+        warn!("kill switch is on, tearing down all monitored processes");
+        teardown_all_processes(targets, watcher);
+        S::pause();
+        return;
+    }
     // TODO: Abstract processes.find_process_with_fired_event(fired)
     let fired = e.wd;
     for t in &mut *targets {
@@ -421,7 +425,8 @@ impl fmt::Display for MonitoredProcess {
 }
 
 // Filter invalid targets:
-// - Remove targets that are not system processes (UID < 10000)
+// - Log a warning for targets with non-system application UIDs (UID >= 10000).
+//   Permissions for pmgd are by default for system processes (refer to SELinux pmgd.te for details).
 // - Remove targets that have been killed since a device reboot
 fn filter_valid_config_targets(
     config: &mut Configuration,
@@ -431,10 +436,9 @@ fn filter_valid_config_targets(
         if let Some(uid) = target_process.uid {
             if uid >= FIRST_APPLICATION_UID {
                 warn!(
-                    "Ignoring target {}: UID {} is not a system UID (< {})",
+                    "Target {}: UID {} is a non-system application process UID (>= {}). Proceeding with vendor-configured target (refer to SELinux pmgd.te for permissions).",
                     target_process.target_cmd, uid, FIRST_APPLICATION_UID
                 );
-                return false;
             }
         }
 

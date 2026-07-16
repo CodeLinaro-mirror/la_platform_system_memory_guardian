@@ -35,7 +35,7 @@ memory event, `pmgd` performs the following actions:
 This evaluation cycle triggers on subsequent memory events until the process is killed or reclaim reduces its memory usage below the specified limits.
 
 ### System health features
-*  **System processes only:** `pmgd` only monitors system processes. Any target process configured with a UID >= 10000 (representing non-system / application processes) is ignored and filtered out during startup.
+*  **System processes by default:** Permissions for `pmgd` are by default configured for system processes (refer to SELinux `pmgd.te` for specifics). For application processes with dynamic UIDs (UID >= 10000, such as `com.android.systemui`), `uid` should be omitted in the configuration so `pmgd` dynamically resolves the process UID at runtime. When `pmgd` encounters a target process with a non-system application UID >= 10000, it logs a warning and proceeds with monitoring as configured by the vendor.
 *  **Reboot rate limiting:** To prevent boot loops or persistent crashes,
     `pmgd` tracks process kills in `/data/misc/pmgd/history.json`. The daemon
     restricts processes to a single `pmgd`-initiated kill per device reboot. Any target that has already been killed since the last device reboot is filtered out during startup.
@@ -55,7 +55,7 @@ defined by the following fields:
 
 *   `target_cmd` (String, required): The command name of the target process to
     be monitored (e.g., `"system_server"`).
-*   `uid` (Integer, optional): The user ID (UID) of the process. Must be a system UID (UID < 10000). If the configured UID is >= 10000, the target is ignored. If omitted, `pmgd` will apply the rule globally to any process matching `target_cmd`.
+*   `uid` (Integer, optional): The user ID (UID) of the process. For system processes, a fixed UID (UID < 10000) may be specified. For processes with dynamic UIDs, `uid` should be omitted so `pmgd` matches any process matching `target_cmd` and dynamically resolves its UID.
 *   `reclaim_wait_time_secs` (Integer, optional): The grace period in seconds to
     wait for the memory to be reclaimed before evaluating the memory limit
     again. Defaults to `5` if omitted.

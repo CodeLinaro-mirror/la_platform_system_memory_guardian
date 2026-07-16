@@ -233,6 +233,17 @@ mod tests {
             },
         };
 
+        let dynamic_app_process = Specification {
+            target_cmd: "com.android.systemui".to_string(),
+            uid: None,
+            reclaim_wait_time_secs: 5,
+            profile_info: ProfileConfig::Both {
+                mem_limit_profile: "SystemUIMemoryHighLimit".to_string(),
+                additional_task_profiles: None,
+                anon_limit_in_mb: 288,
+            },
+        };
+
         let non_system_process = Specification {
             target_cmd: "com.android.untrusted_app".to_string(),
             uid: Some(10000),
@@ -269,6 +280,7 @@ mod tests {
         let mut config = Configuration {
             targets: vec![
                 system_process.clone(),
+                dynamic_app_process.clone(),
                 non_system_process.clone(),
                 global_system_process.clone(),
                 killed_system_process.clone(),
@@ -280,15 +292,19 @@ mod tests {
 
         crate::filter_valid_config_targets(&mut config, &mut history);
 
-        assert_eq!(config.targets.len(), 2);
+        assert_eq!(config.targets.len(), 4);
         assert!(config.targets.contains(&system_process));
+        assert!(config.targets.contains(&dynamic_app_process));
+        assert!(config.targets.contains(&non_system_process));
         assert!(config.targets.contains(&global_system_process));
-        assert!(!config.targets.contains(&non_system_process));
         assert!(!config.targets.contains(&killed_system_process));
     }
 
     #[test]
     fn test_memory_event_throttling_does_not_panic_outside_runtime() {
+        let sys_props_ctx = MockSystemPropertiesApi::read_context();
+        sys_props_ctx.expect().returning(|_| Ok(Some("false".to_string())));
+
         let read_to_string_ctx = MockFsApi::read_to_string_context();
         read_to_string_ctx.expect().returning(|path| {
             if path.contains("memory.events") {
@@ -380,7 +396,12 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::memory_event::<MockProcessGroupApi>(event, &mut targets, &mut watcher, &rt);
+            crate::memory_event::<MockProcessGroupApi, MockSystemPropertiesApi, MockPauseApi>(
+                event,
+                &mut targets,
+                &mut watcher,
+                &rt,
+            );
         }));
 
         assert!(
