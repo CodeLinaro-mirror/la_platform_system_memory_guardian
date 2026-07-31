@@ -17,10 +17,12 @@
 
 use anyhow::{Context, Result, anyhow};
 use atrace::AtraceTag;
-use log::error;
+use log::{error, info, warn};
 use regex::Regex;
 use std::path::Path;
 use std::path::PathBuf;
+
+use crate::utils::Process;
 
 #[cfg(not(test))]
 use crate::os_api::FsApiImpl as FsApi;
@@ -115,4 +117,14 @@ pub fn read_cgroup_memory_stat(uid: u32, pid: u32) -> CgroupMemStat {
         }
     }
     stats
+}
+
+// Reset the memory.high limit on a process's cgroup to "max" (unlimited).
+pub fn reset_memory_high_limit(process: &Process) {
+    let path = process.memory_high_path();
+    if let Err(e) = FsApi::write(&path, b"max\n") {
+        warn!("failed to reset {} for pid_{}: {}", path, process.pid, e);
+    } else {
+        info!("reset {} to max for pid_{}", path, process.pid);
+    }
 }

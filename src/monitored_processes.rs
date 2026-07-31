@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::read_memory_high;
 use super::Configuration;
 use super::Process;
 use super::Specification;
 use super::TargetMonitor;
 use super::Watcher;
+use super::read_memory_high;
 use inotify::WatchMask;
 use log::{error, info, warn};
 

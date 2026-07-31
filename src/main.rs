@@ -37,8 +37,10 @@ use config::Specification;
 use rustutils::android::system_properties;
 
 mod os_api;
-use os_api::ProcessGroupApi;
-use os_api::ProcessGroupApiImpl;
+use os_api::{
+    PauseApi, PauseApiImpl, ProcessGroupApi, ProcessGroupApiImpl, SystemPropertiesApi,
+    SystemPropertiesApiImpl,
+};
 mod on_disk_utils;
 use crate::on_disk_utils::get_kill_history;
 
@@ -52,7 +54,7 @@ use monitored_processes::MonitoredProcesses;
 mod memcg_proc_memory_util;
 use memcg_proc_memory_util::{
     CgroupMemStat, read_cgroup_memory_current_kb, read_cgroup_memory_high_kb,
-    read_cgroup_memory_stat, read_cgroup_memory_swap_kb, read_memory_high,
+    read_cgroup_memory_stat, read_cgroup_memory_swap_kb, read_memory_high, reset_memory_high_limit,
 };
 
 mod logging;
@@ -74,6 +76,26 @@ const HOLD_BACK_AFTER_SUCCESSFUL_RECLAIM_IN_SECONDS: u32 = 1;
 const FIRST_APPLICATION_UID: u32 = 10000;
 
 const WAIT_FOR_PERFETTO_INVOCATION_IN_SECONDS: u32 = 10;
+
+const KILL_SWITCH_PROPERTY: &str =
+    "persist.device_config.memory_management_native_boot.memory_guardian_kill_switch";
+
+fn is_kill_switch_on<SP: SystemPropertiesApi>() -> bool {
+    match SP::read(KILL_SWITCH_PROPERTY) {
+        Ok(Some(value)) => value.trim().to_lowercase() == "true",
+        _ => false,
+    }
+}
+
+fn check_startup_kill_switch<SP: SystemPropertiesApi, S: PauseApi>() -> bool {
+    if is_kill_switch_on::<SP>() {
+        warn!("kill switch is on at startup, pmgd will sleep until next boot");
+        S::pause();
+        true
+    } else {
+        false
+    }
+}
 
 // Local error class that collects the different kinds of errors that might be reported.
 #[derive(Error, Debug)]
@@ -126,6 +148,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         logger::Config::default().with_tag_on_device("pmgd").with_max_level(LevelFilter::Trace),
     );
 
+    if check_startup_kill_switch::<SystemPropertiesApiImpl, PauseApiImpl>() {
+        return Ok(());
+    }
+
     if !pmgd_flags::memory_guardian_enabled() {
         // This is a safe guard to ensure that pmgd runs only when AConfig flag is enabled.  If
         // the process exits, init will just restart it, so the process sleeps forever if it is
@@ -161,6 +187,12 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 // Monitor the process list.
 fn monitor_processes(config: &Configuration) -> MyResult<()> {
+    monitor_processes_impl::<SystemPropertiesApiImpl, PauseApiImpl, ProcessGroupApiImpl>(config)
+}
+
+fn monitor_processes_impl<SP: SystemPropertiesApi, S: PauseApi, P: ProcessGroupApi>(
+    config: &Configuration,
+) -> MyResult<()> {
     let mut monitored_processes = MonitoredProcesses::from(config);
     let mut watcher = Watcher::new()?;
 
@@ -169,6 +201,13 @@ fn monitor_processes(config: &Configuration) -> MyResult<()> {
 
     // Update the process list once, before the loop.
     monitored_processes.update_processes(&mut watcher);
+    if is_kill_switch_on::<SP>() {
+        warn!("kill switch is on, tearing down all monitored processes");
+        teardown_all_processes(monitored_processes.get_processes_to_update(), &mut watcher);
+        S::pause();
+        return Ok(());
+    }
+
     if !monitored_processes.any_active() {
         return Ok(());
     }
@@ -182,12 +221,19 @@ fn monitor_processes(config: &Configuration) -> MyResult<()> {
     let mut buffer = [0u8; 4096];
     // The monitor loop.  Update processes and then wait for events.
     while let Ok(num_events) = watcher.wait(&mut events, PollTimeout::NONE) {
+        if is_kill_switch_on::<SP>() {
+            warn!("kill switch is on, tearing down all monitored processes");
+            teardown_all_processes(monitored_processes.get_processes_to_update(), &mut watcher);
+            S::pause();
+            return Ok(());
+        }
+
         if num_events > 0 {
             let processes_to_update = monitored_processes.get_processes_to_update();
             let _ = atrace::begin_scoped_event(AtraceTag::ActivityManager, "memory_events");
             if let Ok(events) = watcher.inotify.read_events(&mut buffer) {
                 for e in events {
-                    memory_event::<ProcessGroupApiImpl>(e, processes_to_update, &mut watcher, &rt);
+                    memory_event::<P>(e, processes_to_update, &mut watcher, &rt);
                 }
             }
         }
@@ -199,6 +245,16 @@ fn monitor_processes(config: &Configuration) -> MyResult<()> {
     }
 
     Ok(())
+}
+
+// Reset memory limits and detach watchers.
+fn teardown_all_processes(targets: &mut [MonitoredProcess], watcher: &mut Watcher) {
+    for t in targets {
+        if let Some(p) = &t.process {
+            reset_memory_high_limit(p);
+        }
+        t.detach_process(watcher);
+    }
 }
 
 // Process a single inotify event.
