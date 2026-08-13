@@ -50,6 +50,8 @@ pub struct Process {
     pub pfd: Option<OwnedFd>,
 }
 
+pub const FIRST_APPLICATION_UID: u32 = 10000;
+
 impl Process {
     // Return the path to the memory.events file in the cgroup.
     pub fn events_path(&self) -> String {
@@ -64,8 +66,7 @@ impl Process {
     // Return the cgroup path for a process.
     fn cgroup_path(&self) -> String {
         // See Process.java
-        let first_application_uid: u32 = 10000;
-        let group = if self.uid < first_application_uid { "system" } else { "apps" };
+        let group = if self.uid < FIRST_APPLICATION_UID { "system" } else { "apps" };
         format!("/sys/fs/cgroup/{}/uid_{}/pid_{}", group, self.uid, self.pid)
     }
 
